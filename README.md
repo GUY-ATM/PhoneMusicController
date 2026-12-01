@@ -1,8 +1,8 @@
 <p align="center">
-  <img src=".github/assets/banner.svg" alt="Music adb：用鼠标和键盘控制手机音乐播放" width="100%">
+  <img src=".github/assets/banner.svg" alt="PhoneMusicController：用鼠标和键盘控制手机音乐播放" width="100%">
 </p>
 
-<h1 align="center">🎵 Music adb</h1>
+<h1 align="center">🎵 PhoneMusicController</h1>
 
 <p align="center">
   🎧 用鼠标侧键、滚轮和滑杆直接控制手机上的音乐播放<br>
@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GUY-ATM/Music-adb/releases/latest"><img src="https://img.shields.io/github/v/release/GUY-ATM/Music-adb?style=for-the-badge&label=RELEASE&color=7c5cff" alt="最新版本"></a>
-  <a href="https://github.com/GUY-ATM/Music-adb/releases"><img src="https://img.shields.io/github/downloads/GUY-ATM/Music-adb/total?style=for-the-badge&color=4c7dff" alt="下载次数"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/GUY-ATM/Music-adb?style=for-the-badge&color=2ecc71" alt="开源协议"></a>
+  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases/latest"><img src="https://img.shields.io/github/v/release/GUY-ATM/PhoneMusicController?style=for-the-badge&label=RELEASE&color=7c5cff" alt="最新版本"></a>
+  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases"><img src="https://img.shields.io/github/downloads/GUY-ATM/PhoneMusicController/total?style=for-the-badge&color=4c7dff" alt="下载次数"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/GUY-ATM/PhoneMusicController?style=for-the-badge&color=2ecc71" alt="开源协议"></a>
   <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=for-the-badge&logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/python-3.9%2B-3776ab?style=for-the-badge&logo=python" alt="Python 3.9+">
   <img src="https://img.shields.io/badge/adb-Android-3ddc84?style=for-the-badge&logo=android" alt="adb">
@@ -86,10 +86,10 @@
 ## ⬇️ 下载
 
 <p align="center">
-  <a href="https://github.com/GUY-ATM/Music-adb/releases/latest"><img src="https://img.shields.io/badge/⬇️%20下载-PhoneMusicController.exe-7c5cff?style=for-the-badge" alt="下载"></a>
+  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases/latest"><img src="https://img.shields.io/badge/⬇️%20下载-PhoneMusicController.exe-7c5cff?style=for-the-badge" alt="下载"></a>
 </p>
 
-从 [Releases](https://github.com/GUY-ATM/Music-adb/releases/latest) 下载 `PhoneMusicController.exe`，双击即可运行，不需要安装 Python。
+从 [Releases](https://github.com/GUY-ATM/PhoneMusicController/releases/latest) 下载 `PhoneMusicController.exe`，双击即可运行，不需要安装 Python。
 
 > 🛡️ Windows 首次运行时如遇 SmartScreen 提示，选择「更多信息 → 仍要运行」。
 
@@ -114,8 +114,8 @@
 需要 Python 3.9 及以上（开发与打包环境为 3.13），以及 PyQt5、PyQt-Fluent-Widgets、bleak（ESP32 BLE 直连）；adb 可用 Android SDK 自带的，也可在设置页指定路径。
 
 ```sh
-git clone https://github.com/GUY-ATM/Music-adb.git
-cd Music-adb
+git clone https://github.com/GUY-ATM/PhoneMusicController.git
+cd PhoneMusicController
 pip install PyQt5 PyQt-Fluent-Widgets bleak
 python phone_music_controller.py
 ```
@@ -154,7 +154,7 @@ python phone_music_controller.py
 <summary>📁 项目结构</summary>
 
 ```text
-Music-adb/
+PhoneMusicController/
 ├── main.py                    # 入口：高 DPI、配置加载、后台线程、全局钩子、主窗口
 ├── phone_music_controller.py  # 兼容旧入口，转调 main.main
 ├── app/
