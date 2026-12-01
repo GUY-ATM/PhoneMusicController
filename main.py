@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import QApplication
 
 from app.config import load_config
 from app.input_hooks import start_hook, stop_hook
+from app import ble
 from app.ui.main_window import MainWindow
 from app.worker import start_worker
 
@@ -34,6 +35,7 @@ def main():
 
     start_worker()
     start_hook()
+    ble.start()  # BLE 事件循环线程（ESP32 直连通道）
 
     win = MainWindow()
     win.show()

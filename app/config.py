@@ -134,8 +134,9 @@ DEFAULT_CONFIG = {
     "next_button": "x2",     # 下一曲绑定：鼠标按键标识或 vk:xx
     "swallow_bound": False,  # 拦截已绑定的按键，避免浏览器后退/前进
     "swallow_media_keys": False,  # 拦截媒体键，避免被其它音乐软件同时响应
-    "topmost": True,         # 窗口置顶
+    "topmost": False,        # 窗口置顶（默认关闭：置顶会挡住其它程序，见 main_window 的说明）
     "theme": "auto",         # 界面主题：auto / light / dark（新增项，不影响旧字段）
+    "ble_device": "",        # ESP32 的 BLE MAC 地址（空则每次扫描选择）
 }
 
 cfg = dict(DEFAULT_CONFIG)

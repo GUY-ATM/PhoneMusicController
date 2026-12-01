@@ -10,7 +10,7 @@ import ctypes
 import threading
 import time
 
-from .bus import capture_q, cmd_q, CONNECTED, tray_q
+from .bus import capture_q, cmd_q, CONNECTED, BLE_CONNECTED, tray_q
 from .config import (MOD_ALT, MOD_CTRL, MOD_SHIFT, MODIFIER_VKS, VALID_BUTTONS,
                      cfg, make_key_binding, parse_key_binding)
 
@@ -51,6 +51,11 @@ BUTTON_FROM_WPARAM = {
     WM_RBUTTONDOWN: "right",
     WM_MBUTTONDOWN: "middle",
 }
+
+
+def any_connected():
+    """adb 或 BLE 任一通道已连接即可触发控制（热键/滚轮复用同一套输入）。"""
+    return CONNECTED["ok"] or BLE_CONNECTED["ok"]
 
 WM_QUIT = 0x0012
 
@@ -200,7 +205,7 @@ def _handle_tray_wheel(nCode, wParam, lParam):
     再与托盘图标矩形做命中测试。
     """
     info = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-    if capture_action["which"] or not CONNECTED["ok"] or not in_tray(info.pt):
+    if capture_action["which"] or not any_connected() or not in_tray(info.pt):
         return user32.CallNextHookEx(_hook_handle, nCode, wParam, lParam)
     delta = ctypes.c_short(info.mouseData >> 16).value  # 高字是带符号的滚轮增量
     steps, _tray_accum[0] = wheel_steps(_tray_accum[0], delta)
@@ -224,7 +229,7 @@ def _hook_callback(nCode, wParam, lParam):
                         return 1  # 拦截这次按键，避免副作用
                     return user32.CallNextHookEx(_hook_handle, nCode, wParam, lParam)
                 # 未连接设备：不触发任何控制，按键一律放行
-                if not CONNECTED["ok"]:
+                if not any_connected():
                     return user32.CallNextHookEx(_hook_handle, nCode, wParam, lParam)
                 # 正常模式：匹配已绑定的按键
                 if btn == cfg.get("next_button"):
@@ -259,7 +264,7 @@ def _keyboard_callback(nCode, wParam, lParam):
                 return 1  # 拦截这次按键，避免副作用
 
             mapped = MEDIA_KEY_MAP.get(vk)
-            if mapped and CONNECTED["ok"]:  # 未连接时媒体键直接放行给系统
+            if mapped and any_connected():  # 未连接时媒体键直接放行给系统
                 now = time.time()
                 if now - _media_last.get(vk, 0) > 0.35:  # 去抖，长按不连续触发
                     _media_last[vk] = now
@@ -268,7 +273,7 @@ def _keyboard_callback(nCode, wParam, lParam):
                     return 1
 
             # 正常模式：匹配用户录制的键盘绑定（独占该组合键）
-            if CONNECTED["ok"]:
+            if any_connected():
                 mods = _current_mods()
                 hit = _match_key_binding(vk, mods)
                 if hit:

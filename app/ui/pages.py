@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """应用页面：连接、播放、音量、日志、设置。仅负责界面表现，业务通过控制器调用。"""
 
+import os
 import time
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QFont
-from PyQt5.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (QFileDialog, QHBoxLayout, QStackedWidget,
+                             QVBoxLayout, QWidget)
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, LineEdit,
                             PrimaryPushButton, PushButton, ScrollArea,
@@ -13,11 +15,21 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, LineEdit,
                             TextEdit, TitleLabel)
 
 from ..adb import volume_index, volume_percent
-from ..config import BINDING_GUIDE, binding_display
-from .widgets import Dot, OptionCard, SectionCard, WheelSlider, hint
+from ..config import (BINDING_GUIDE, binding_display, resource_path)
+from .widgets import (CardsHost, DeviceCard, DeviceShowcase, Dot, OptionCard,
+                      PanelHost, SectionCard, WheelSlider, hint, slide_fade_in)
+
+# 兼容旧版 qfluentwidgets：个别图标（如 BLUETOOTH）在新版本才加入，
+# 缺失时回退到语义相近、确定存在的图标，避免运行时 AttributeError。
+_ICON_BLUETOOTH = getattr(FluentIcon, "BLUETOOTH", FluentIcon.CONNECT)
 
 CAPTURE_HINT = (f"{BINDING_GUIDE}左键用于界面操作，不参与绑定；"
                 "录制的键盘按键会被程序独占，建议使用 F1~F12 或 Ctrl/Alt 组合键。")
+
+# ESP32 卡片在"没连上"时的说明。连上后会换成"已连接 xxx，下次跳过扫描"，
+# 断开/掉线再换回来 —— 两个状态共用一个常量，免得两处文案各写一遍。
+BLE_HINT_DEFAULT = ("点「连接」即可：程序会先直连上次的屏幕，连不上就自动扫描附近的 ESP32"
+                    "（广播名含 BATT）并连上最近那台，全程不需要选设备、不需要数据线。")
 
 
 def money_font_size(label, size=36):
@@ -33,6 +45,12 @@ def money_font_size(label, size=36):
 
 
 class BasePage(ScrollArea):
+    """所有页面共用的骨架：页头标题 + 可滚动内容，并统一负责切页入场动画。"""
+
+    PAGE_MS = 240          # 默认入场时长（子类自己另有节奏时会用它自己的）
+    PAGE_LIFT = 10         # 内容整体上浮的距离（px），再多就显得晃
+    ENTER_GAP = 0.45       # 两次入场动画之间的最小间隔，防止快速连点时叠帧
+
     def __init__(self, title, parent=None):
         super().__init__(parent)
         self.setObjectName(title.replace(" ", "_"))
@@ -47,23 +65,181 @@ class BasePage(ScrollArea):
 
         self.titleLabel = TitleLabel(title, self)
         self.vBoxLayout.addWidget(self.titleLabel)
+        self._last_enter = 0.0
+
+    # ---- 切页入场动画 -------------------------------------------------
+    def showEvent(self, event):
+        """每次切到本页（左侧导航点击、从托盘唤回）播一次入场动画。
+
+        用时间戳节流而不是"只播第一次"：来回点同一页时不该每次都重播，
+        但隔一会儿再回来又该有反馈。
+        """
+        super().showEvent(event)
+        now = time.time()
+        if now - self._last_enter < self.ENTER_GAP:
+            return
+        self._last_enter = now
+        self.play_enter()
+
+    def play_enter(self):
+        """默认入场：标题轻微落下、内容整体上浮。
+
+        连接设备页要按当前子页面放不同的效果，所以自己覆盖了这个方法。
+        """
+        slide_fade_in(self.titleLabel, dy=-6, duration=180)
+        slide_fade_in(self.view, dy=self.PAGE_LIFT, duration=self.PAGE_MS,
+                      from_opacity=0.35)
 
 
 # ---------------------------------------------------------------------------
 # 连接设备
 # ---------------------------------------------------------------------------
+# 连接状态用颜色当唯一真相：绿=已连、黄=进行中、灰=未连。卡片上的小圆点与
+# 状态文字都从这里派生，避免"面板写着已连接、卡片写着未连接"这种两套状态。
+COLOR_CONNECTED = "#2e8b57"
+COLOR_BUSY = "#c8a400"
+COLOR_IDLE = "#8a8a8a"
+
+PHONE_TIP = ("USB / WiFi：切歌、绝对音量、静音、播放进度全部由手机执行，功能最完整；"
+             "需在手机上开启「开发者选项 → USB 调试」。")
+ESP_TIP = ("蓝牙：无线免数据线，切歌与音量经屏幕转发，还能读到手机真实音量档位；"
+           "屏幕上电并在附近即可，点一次就会自动找到它。")
+
+
+def _state_text(color, ok):
+    """面板状态色 → 卡片上的短状态词。"""
+    if ok:
+        return "已连接"
+    return "连接中…" if color == COLOR_BUSY else "未连接"
+
+
 class DevicePage(BasePage):
+    """连接页：先选设备，再看设置。
+
+    没连上任何设备时页面只做一件事 —— 把两台可选设备（手机 / ESP32 屏幕）
+    连图带说明摆出来，用户点哪台就进哪台的连接设置；设置面板左上角有
+    「更换设备」可以退回来重选。两路互相独立，可以只连一台，也可以都连
+    （切歌优先走蓝牙，音量优先读手机）。
+    """
+
+    PICKER, PHONE, ESP = 0, 1, 2
+
+    # 入场动画参数：面板横向滑入（px）、卡片上浮（px）、标题下落（px）
+    SLIDE_X = 26
+    BACK_X = 18            # 退回选择页的滑入距离更小：窄窗口下卡片贴边，位移大会被裁
+    LIFT_Y = 18
+    ENTER_MS = 260
+    STAGGER_MS = 55        # 第二张卡片晚一点起，视线先落在手机上
+
     def __init__(self, ctl, parent=None):
         super().__init__("连接设备", parent)
         self.ctl = ctl
 
-        card = SectionCard("设备状态", FluentIcon.CONNECT)
+        self.stack = QStackedWidget(self.view)
+        self.stack.addWidget(self._build_picker())
+        self.stack.addWidget(self._build_phone_panel())
+        self.stack.addWidget(self._build_esp_panel())
+        self.vBoxLayout.addWidget(self.stack, 1)
+
+        # 构造阶段不播动画：此时窗口还没显示，播了也看不到
+        self.show_panel(None, animate=False)
+
+    # ---- 入场动画 -----------------------------------------------------
+    def play_enter(self):
+        """按当前子页面选择入场效果（导航切回本页时也走这里）。"""
+        self._play_enter(self.stack.currentIndex())
+
+    def _play_enter(self, index, back=False):
+        """选择页：标题落下 + 两张卡片错峰上浮；设置面板：横向滑入。
+
+        back=True 表示从设置面板退回选择页，此时整页从左侧滑回来（和"先进
+        去"的右侧滑入方向相反），用户能看出这是一次回退而不是重新进入。
+        """
+        if index == self.PICKER:
+            if back:
+                slide_fade_in(self.titleLabel, dx=-self.BACK_X,
+                              duration=self.ENTER_MS)
+                slide_fade_in(self.stack.widget(self.PICKER), dx=-self.BACK_X,
+                              duration=self.ENTER_MS)
+                return
+            slide_fade_in(self.titleLabel, dy=-8, duration=200)
+            slide_fade_in(self.phoneCard, dy=self.LIFT_Y, duration=self.ENTER_MS)
+            slide_fade_in(self.espCard, dy=self.LIFT_Y, duration=self.ENTER_MS,
+                          delay=self.STAGGER_MS, from_opacity=0.2)
+            return
+        page = self.stack.widget(index)
+        slide_fade_in(page, dx=self.SLIDE_X, duration=self.ENTER_MS)
+
+    # ---- 页面骨架 -----------------------------------------------------
+    def _build_picker(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+
+        # 只留两张图：不加说明段落、底部不留 stretch，卡片跟着窗口长高，
+        # 视线落在设备上（说明移进设置的提示行与卡片 tooltip）。
+        # 上限与居中交给 CardsHost —— 全屏时不会把设备放成一面墙。
+        self.phoneCard = DeviceCard(
+            "手机", PHONE_TIP,
+            resource_path(os.path.join("assets", "device_phone.png")),
+            accent_light="#2b7cd3", accent_dark="#6cb6ff", parent=page)
+        self.phoneCard.clicked.connect(lambda: self.show_panel("phone"))
+        self.espCard = DeviceCard(
+            "ESP32S3 桌面摆件", ESP_TIP,
+            resource_path(os.path.join("assets", "device_esp32.png")),
+            accent_light="#d97316", accent_dark="#ffa94d", parent=page)
+        self.espCard.clicked.connect(lambda: self.show_panel("esp"))
+        self.cardsHost = CardsHost([self.phoneCard, self.espCard], page)
+        v.addWidget(self.cardsHost, 1)
+        return page
+
+    def _panel_shell(self, title, icon, showcase):
+        """设置面板外壳：左上角「更换设备」+ 左侧设备主视觉 + 右侧设置卡。
+
+        左边那张图不参与交互，只负责"我在调哪台设备"的确认感；右边照旧是
+        原来的设置内容。窄窗口下左图收窄、右卡自适应，不会把输入框挤没。
+        """
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(12)
+
+        top = QHBoxLayout()
+        backBtn = PushButton(FluentIcon.LEFT_ARROW, "更换设备", page)
+        backBtn.clicked.connect(lambda: self.show_panel(None))
+        top.addWidget(backBtn)
+        top.addStretch(1)
+        v.addLayout(top)
+
+        # 设置卡吃掉剩余宽度，但封顶 760：全屏时输入框不会被拉成一整条，
+        # 整块内容由 PanelHost 居中
+        showcase.setFixedHeight(showcase.HEIGHT)
+        card = SectionCard(title, icon, page)
+        card.setMinimumWidth(360)
+        # 和左图卡等高：不全屏时两卡底边齐平；全屏时也不会被拉伸成一块空板
+        card.setFixedHeight(showcase.HEIGHT)
+        v.addWidget(PanelHost(showcase, card, page), 1)
+        return page, card
+
+    def _build_phone_panel(self):
+        showcase = DeviceShowcase(
+            "手机", "USB / WiFi · 功能最全",
+            resource_path(os.path.join("assets", "device_phone.png")),
+            accent_light="#2b7cd3", accent_dark="#6cb6ff")
+        page, card = self._panel_shell("手机（USB / WiFi）", FluentIcon.CONNECT, showcase)
+
         statusRow = QHBoxLayout()
-        self.dot = Dot("#c8a400", 12)
+        self.dot = Dot(COLOR_IDLE, 12)
         self.statusLabel = BodyLabel("未连接", card)
         statusRow.addWidget(self.dot)
         statusRow.addWidget(self.statusLabel)
         statusRow.addStretch(1)
+        card.vBoxLayout.addLayout(statusRow)
+
+        # 按钮单独一行：面板被左图挤窄后，状态 + 三个按钮挤一行会溢出
+        btnRow = QHBoxLayout()
+        btnRow.setSpacing(8)
         self.connectBtn = PrimaryPushButton(FluentIcon.CONNECT, "连接", card)
         self.connectBtn.clicked.connect(self.ctl.connect)
         self.detectBtn = PushButton(FluentIcon.SYNC, "检测设备", card)
@@ -71,19 +247,20 @@ class DevicePage(BasePage):
         self.disconnectBtn = PushButton(FluentIcon.CANCEL, "断开", card)
         self.disconnectBtn.clicked.connect(self.ctl.disconnect)
         self.disconnectBtn.setEnabled(False)
-        statusRow.addWidget(self.detectBtn)
-        statusRow.addWidget(self.connectBtn)
-        statusRow.addWidget(self.disconnectBtn)
-        card.vBoxLayout.addLayout(statusRow)
+        btnRow.addWidget(self.detectBtn)
+        btnRow.addWidget(self.connectBtn)
+        btnRow.addWidget(self.disconnectBtn)
+        btnRow.addStretch(1)
+        card.vBoxLayout.addLayout(btnRow)
 
         addrRow = QHBoxLayout()
         addrRow.setSpacing(8)
         addrRow.addWidget(BodyLabel("设备地址", card))
         self.addrEdit = LineEdit(card)
-        self.addrEdit.setPlaceholderText("USB 连接请留空；WiFi 连接填 手机IP:5555")
+        self.addrEdit.setPlaceholderText("USB 连接请留空；WiFi 填 手机IP:5555")
         self.addrEdit.setText(self.ctl.cfg.get("device", ""))
         self.addrEdit.setClearButtonEnabled(True)
-        self.addrEdit.setMinimumWidth(320)
+        self.addrEdit.setMinimumWidth(180)
         addrRow.addWidget(self.addrEdit, 1)
         card.vBoxLayout.addLayout(addrRow)
         card.vBoxLayout.addWidget(hint("设备地址会随连接自动保存，下次启动自动带出。", card))
@@ -92,23 +269,85 @@ class DevicePage(BasePage):
         self.devicesLabel.setTextColor("#606060", "#a0a0a0")
         self.devicesLabel.setWordWrap(True)
         card.vBoxLayout.addWidget(self.devicesLabel)
-        self.vBoxLayout.addWidget(card)
+        return page
 
-        helpCard = SectionCard("使用步骤", FluentIcon.INFO)
-        steps = [
-            "1. 手机开启「开发者选项 → USB 调试」，用数据线连接电脑。",
-            "2. WiFi 连接时先在手机执行 adb tcpip 5555，再填写「手机IP:5555」。",
-            "3. 点击「连接」，状态变绿后即可使用侧键切歌与音量控制。",
-            "4. 未连接时界面控件与侧键都会被冻结，不会误操作。",
-        ]
-        for s in steps:
-            helpCard.vBoxLayout.addWidget(hint(s, helpCard))
-        self.vBoxLayout.addWidget(helpCard)
-        self.vBoxLayout.addStretch(1)
+    def _build_esp_panel(self):
+        showcase = DeviceShowcase(
+            "ESP32S3 桌面摆件", "蓝牙 · 无线免数据线",
+            resource_path(os.path.join("assets", "device_esp32.png")),
+            accent_light="#d97316", accent_dark="#ffa94d")
+        page, card = self._panel_shell("ESP32S3 桌面摆件（蓝牙）", _ICON_BLUETOOTH, showcase)
 
+        bleRow = QHBoxLayout()
+        self.bleDot = Dot(COLOR_IDLE, 12)
+        self.bleStatusLabel = BodyLabel("未连接", card)
+        bleRow.addWidget(self.bleDot)
+        bleRow.addWidget(self.bleStatusLabel)
+        bleRow.addStretch(1)
+        card.vBoxLayout.addLayout(bleRow)
+
+        btnRow = QHBoxLayout()
+        btnRow.setSpacing(8)
+        self.espConnectBtn = PrimaryPushButton(FluentIcon.CONNECT, "连接", card)
+        self.espConnectBtn.clicked.connect(self.ctl.ble_auto_connect)
+        self.espDisconnectBtn = PushButton(FluentIcon.CANCEL, "断开", card)
+        self.espDisconnectBtn.clicked.connect(self.ctl.ble_disconnect)
+        self.espDisconnectBtn.setEnabled(False)
+        btnRow.addWidget(self.espConnectBtn)
+        btnRow.addWidget(self.espDisconnectBtn)
+        btnRow.addStretch(1)
+        card.vBoxLayout.addLayout(btnRow)
+
+        self.bleHintLabel = hint(BLE_HINT_DEFAULT, card)
+        card.vBoxLayout.addWidget(self.bleHintLabel)
+        return page
+
+    # ---- 切换 ---------------------------------------------------------
+    def show_panel(self, key, animate=True):
+        """切到选择页 / 手机设置 / ESP32 设置。key 为 None 时回到选择页。
+
+        animate=True 时播转场：进设置从右侧滑入，退回选择页从左侧滑入，
+        方向与"进去 / 出来"的层级感一致。
+        """
+        index = {"phone": self.PHONE, "esp": self.ESP}.get(key, self.PICKER)
+        prev = self.stack.currentIndex()
+        self.stack.setCurrentIndex(index)
+        # 面板里已经有卡片标题（手机 / ESP32S3…），页头那个"连接设备"只留给
+        # 选择页：省下的 ~58px 正好让 440px 的设备卡在最小窗口 880×620 里
+        # 不触发滚动条。
+        self.titleLabel.setVisible(key is None)
+        self.verticalScrollBar().setValue(0)
+
+        if animate and index != prev:
+            self._play_enter(index, back=(index == self.PICKER))
+
+    # ---- 手机 ---------------------------------------------------------
     def set_status(self, text, color):
         self.statusLabel.setText(text)
         self.dot.setColor(color)
+        ok = color == COLOR_CONNECTED
+        self.phoneCard.set_state(_state_text(color, ok), color, ok)
+
+    # ---- ESP32 --------------------------------------------------------
+    def set_ble_status(self, text, color):
+        self.bleStatusLabel.setText(text)
+        self.bleDot.setColor(color)
+        ok = color == COLOR_CONNECTED
+        self.espCard.set_state(_state_text(color, ok), color, ok)
+
+    def set_ble_busy(self, busy):
+        """连接过程中锁住按钮：整段最多要 20 秒（扫描 + 连接），
+        不禁用的话用户会连点，后台就会排起一串互相打架的连接任务。"""
+        self.espConnectBtn.setEnabled(not busy)
+        if busy:
+            self.espDisconnectBtn.setEnabled(False)
+
+    def set_ble_available(self, ok):
+        self.espDisconnectBtn.setEnabled(ok)
+        self.espConnectBtn.setEnabled(not ok)
+
+    def set_ble_hint(self, text):
+        self.bleHintLabel.setText(text)
 
 
 # ---------------------------------------------------------------------------
@@ -187,8 +426,10 @@ class PlaybackPage(BasePage):
     def set_capturing(self, which):
         active = which is not None
         self.cancelCaptureBtn.setEnabled(active)
-        self.bindPrevBtn.setEnabled(not active and self.ctl.is_connected())
-        self.bindNextBtn.setEnabled(not active and self.ctl.is_connected())
+        # 录制热键只需要"有一路能用"：只连屏幕时也能改键
+        can = self.ctl.is_any_connected()
+        self.bindPrevBtn.setEnabled(not active and can)
+        self.bindNextBtn.setEnabled(not active and can)
         if active:
             name = "上一曲" if which == "prev" else "下一曲"
             self.captureHint.setText(
@@ -273,13 +514,45 @@ class VolumePage(BasePage):
             self._timer.start()
 
     def on_wheel(self, step):
-        if self._syncing or not self.ctl.is_connected():
+        if self._syncing:
+            return
+        from ..bus import BLE_CONNECTED, CONNECTED
+        # BLE 模式（且没有 adb）：**每格直接发一条相对命令**。
+        #
+        # 不能走"先挪滑杆、再换算绝对目标"那条路：滑杆是百分比、命令是档位，
+        # 一格 1% 换算成档位常常是 0（上限 15 时 1% = 0.15 档），滚十格才动一格。
+        # 界面这边先乐观地挪一格（1 档 ≈ 100/vmax %），真实值随后由状态帧纠正。
+        if BLE_CONNECTED["ok"] and not CONNECTED["ok"]:
+            from ..bus import cmd_q
+            cmd_q.put(("volume_step", 1 if step > 0 else -1))
+            self._nudge(1 if step > 0 else -1)
+            return
+        if not self.ctl.is_connected():
             return
         cur = int(self.slider.value())
         self.slider.setValue(max(0, min(100, cur + step)))
 
+    def _nudge(self, direction):
+        """BLE 滚轮的乐观更新：按"一格 ≈ 1 档"挪百分比。
+
+        设 `_last_input` 是为了让 `sync()` 在 350ms 内别把数值拽回去 ——
+        这段时间里到达的状态帧还是"滚轮之前"的值。
+        """
+        step_pct = (100.0 / self._mx) if self._mx > 0 else 5.0
+        pct = int(round(int(self.slider.value()) + direction * step_pct))
+        pct = max(0, min(100, pct))
+        self._syncing = True
+        try:
+            self.slider.setValue(pct)
+        finally:
+            self._syncing = False
+        self._last_input = time.time()
+        self.valueLabel.setText(f"{pct}%")
+
     def _flush(self):
-        if self._pending is None or not self.ctl.is_connected() or self._mx <= 0:
+        # 判断用 any_connected：只连屏幕时拖滑杆同样要能下发
+        # （worker 内部按 0x04/0x05 换算成相对步数）。
+        if self._pending is None or not self.ctl.is_any_connected() or self._mx <= 0:
             return
         target, self._pending = self._pending, None
         self.ctl.set_volume(volume_index(target, self._mx))
@@ -300,8 +573,12 @@ class VolumePage(BasePage):
         self.maxLabel.setText(f"档位 {cur}/{mx}")
 
     def set_available(self, ok):
-        for w in (self.slider, self.muteBtn, self.syncBtn):
-            w.setEnabled(ok)
+        self.slider.setEnabled(ok)
+        self.muteBtn.setEnabled(ok)
+        # 「重新读取」只有 adb 有回读接口。只连屏幕时档位是手机主动推上来的
+        # （状态帧），没有"向固件要一次"的通道，按了也只会报未连接。
+        from ..bus import CONNECTED
+        self.syncBtn.setEnabled(bool(ok and CONNECTED["ok"]))
         if not ok:
             self._pending = None
             self.valueLabel.setText("--")
@@ -362,8 +639,10 @@ class SettingsPage(BasePage):
         group.addSettingCard(self.themeCard)
 
         self.topCard = SwitchSettingCard(
-            FluentIcon.BACKGROUND_FILL, "窗口置顶", "让控制窗口始终显示在最前", parent=group)
-        self.topCard.setChecked(bool(self.ctl.cfg.get("topmost", True)))
+            FluentIcon.BACKGROUND_FILL, "窗口置顶",
+            "小窗口时压在其它程序上面；最大化后自动取消，方便 Alt+Tab 切走",
+            parent=group)
+        self.topCard.setChecked(bool(self.ctl.cfg.get("topmost", False)))
         self.topCard.checkedChanged.connect(self.ctl.set_topmost)
         group.addSettingCard(self.topCard)
         self.vBoxLayout.addWidget(group)
@@ -429,3 +708,4 @@ class SettingsPage(BasePage):
     def save_adb(self):
         self.ctl.set_option("adb_path", self.adbEdit.text().strip())
         self.ctl.toast("已保存", "adb 路径已更新", success=True)
+

@@ -160,5 +160,16 @@ def set_volume_absolute(target):
     return _adj_volume_to(target)
 
 
+def adjust_volume_relative(delta):
+    """相对调音量（adb 模式）：delta>0 升、delta<0 降，每格 1 档。"""
+    adj = "RAISE" if delta > 0 else "LOWER"
+    n = max(1, min(abs(int(delta)), 10))
+    chain = "; ".join([f"cmd audio adj-volume {VOLUME_STREAM} {adj}"] * n)
+    ok, detail = run_adb(device_args() + ["shell", chain], timeout=15)
+    if ok:
+        return True, f"音量{'增' if delta > 0 else '减'} {n} 档"
+    return False, detail
+
+
 def list_devices():
     return run_adb(["devices"])

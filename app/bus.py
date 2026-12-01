@@ -3,10 +3,13 @@
 
 import queue
 
-cmd_q = queue.Queue()       # UI -> worker：下发控制命令
+cmd_q = queue.Queue()       # UI -> worker：下发 adb / BLE 控制命令
 result_q = queue.Queue()    # worker -> UI：回传执行结果
 capture_q = queue.Queue()   # 钩子 -> UI：捕获到的鼠标按键
 tray_q = queue.Queue()      # 钩子 -> UI：鼠标在托盘图标上滚动滚轮产生的音量步数
 
 # 连接状态：只有用户点击「连接」并成功后才置为 True，未连接时所有控制操作冻结
 CONNECTED = {"ok": False}
+
+# BLE 连接状态：独立于 adb，只有连上 ESP32 后为 True
+BLE_CONNECTED = {"ok": False}
